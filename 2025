@@ -1,0 +1,262 @@
+<!-- Chosen Palette: Warm Neutrals & Subtle Teal Accent (Primary: #F8F9FA, Accent: #2C7A7B) -->
+<!-- Application Structure Plan: The app uses a Dashboard Structure optimized for staff efficiency. It employs a top navigation bar for switching between four functional modules: 1) Dashboard (Overview), 2) Inventory (Books/Shelving), 3) Members, and 4) Transactions. The Transactions module prioritizes and displays the "Overdue List" report immediately upon load. Data persistence is handled via Firebase Firestore. -->
+<!-- Visualization & Content Choices:
+1. Dashboard -> Goal: Overall Library Health -> Viz: Dynamic Stats Cards (HTML/Tailwind) & Doughnut Chart (Chart.js/Canvas) for Available vs. Issued copies.
+2. Transactions Module (Main Focus) -> Goal: Manage lending & flag issues -> Viz: Interactive Forms (HTML/JS) and Prioritized Table List of OVERDUE LOANS.
+3. Inventory -> Goal: Track location/quantity -> Viz: Filterable HTML Table showing 'Shelf Location' (රාක්ක අංකය) prominently. -->
+<!DOCTYPE html>
+<html lang="si">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>රතනපාල පුස්තකාලය කළමනාකරණය මධ්‍යස්ථානය</title>
+    <!-- Tailwind CSS CDN -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    <!-- Chart.js CDN -->
+    <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.0/dist/chart.umd.min.js"></script>
+    <!-- Firebase SDKs -->
+    <script type="module">
+        import { initializeApp } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-app.js";
+        import { getAuth, signInAnonymously, signInWithCustomToken, onAuthStateChanged } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-auth.js";
+        import { getFirestore, doc, getDoc, setDoc, onSnapshot, collection, query, where, addDoc, updateDoc, deleteDoc } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js";
+        import { setLogLevel } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js";
+
+        // Global Firebase variables provided by the environment
+        window.firebaseConfig = JSON.parse(typeof __firebase_config !== 'undefined' ? __firebase_config : '{}');
+        window.appId = typeof __app_id !== 'undefined' ? __app_id : 'library-manager-web';
+        window.initialAuthToken = typeof __initial_auth_token !== 'undefined' ? __initial_auth_token : null;
+
+        let app;
+        window.db = null;
+        window.auth = null;
+        window.userId = null;
+        window.isAuthReady = false;
+
+        setLogLevel('debug');
+
+        const initFirebase = async () => {
+            if (Object.keys(firebaseConfig).length === 0) {
+                console.error("Firebase configuration is missing.");
+                return;
+            }
+
+            // Exponential Backoff implementation for Fetch calls (crucial for API stability)
+            window.fetchWithRetry = async (url, options, retries = 3) => {
+                for (let i = 0; i < retries; i++) {
+                    try {
+                        const response = await fetch(url, options);
+                        if (!response.ok) throw new Error(`HTTP error! status: ${response.status}`);
+                        return response;
+                    } catch (error) {
+                        if (i < retries - 1) {
+                            const delay = Math.pow(2, i) * 1000;
+                            await new Promise(resolve => setTimeout(resolve, delay));
+                        } else {
+                            throw error;
+                        }
+                    }
+                }
+            };
+
+
+            app = initializeApp(firebaseConfig);
+            window.db = getFirestore(app);
+            window.auth = getAuth(app);
+
+            // Authentication logic
+            onAuthStateChanged(window.auth, async (user) => {
+                if (user) {
+                    window.userId = user.uid;
+                } else {
+                    if (window.initialAuthToken) {
+                        try {
+                            // Try signing in with custom token
+                            await signInWithCustomToken(window.auth, window.initialAuthToken);
+                            window.userId = window.auth.currentUser.uid;
+                        } catch (error) {
+                            console.error("Custom token sign-in failed. Signing in anonymously.", error);
+                            // Fallback to anonymous sign-in if custom token fails
+                            await signInAnonymously(window.auth);
+                            window.userId = window.auth.currentUser.uid;
+                        }
+                    } else {
+                        // Anonymous sign-in if no custom token is provided
+                        await signInAnonymously(window.auth);
+                        window.userId = window.auth.currentUser.uid;
+                    }
+                }
+                window.isAuthReady = true;
+                console.log("Firebase Auth Ready. User ID:", window.userId);
+
+                // Start data listeners once auth is ready
+                if (window.setupRealtimeListeners) {
+                    window.setupRealtimeListeners();
+                }
+                // Display the user ID in the UI (mandatory for multi-user apps)
+                if (document.getElementById('user-id-display')) {
+                    document.getElementById('user-id-display').textContent = `පරිශීලක ID: ${window.userId}`;
+                }
+            });
+        };
+
+        initFirebase();
+    </script>
+    <style>
+        /* Custom Styles and Font */
+        @import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;600;700&display=swap');
+        body {
+            font-family: 'Inter', sans-serif;
+            background-color: #F8F9FA; /* Warm Neutral Background */
+        }
+        .chart-container {
+            position: relative;
+            width: 100%;
+            max-width: 800px;
+            margin-left: auto;
+            margin-right: auto;
+            height: 300px; 
+            max-height: 400px;
+        }
+        @media (min-width: 768px) {
+            .chart-container {
+                height: 350px;
+            }
+        }
+        /* Active Tab Styling */
+        .tab-active {
+            border-bottom: 3px solid #2C7A7B;
+            color: #2C7A7B;
+            font-weight: 600;
+        }
+        /* Card Shadow for subtle elevation */
+        .card-shadow {
+            box-shadow: 0 4px 6px -1px rgba(0, 0, 0, 0.05), 0 2px 4px -2px rgba(0, 0, 0, 0.05);
+        }
+    </style>
+</head>
+<body class="min-h-screen antialiased text-gray-800">
+
+    <!-- Header and Navigation -->
+    <header class="bg-white shadow-md sticky top-0 z-10">
+        <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-4 flex flex-col md:flex-row md:justify-between md:items-center">
+            <h1 class="text-3xl font-bold text-gray-800">රතනපාල පුස්තකාලය කළමනාකරණය මධ්‍යස්ථානය</h1>
+            <p id="user-id-display" class="text-xs text-gray-500 mt-1 md:mt-0">පරිශීලක ID: ...</p>
+        </div>
+        <!-- Main Tabs -->
+        <nav class="bg-gray-50 border-t border-gray-200">
+            <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
+                <div class="flex space-x-4 overflow-x-auto whitespace-nowrap">
+                    <button class="py-3 px-4 text-sm md:text-base text-gray-600 hover:text-gray-800 tab-btn tab-active" data-tab="dashboard">සාරාංශය</button>
+                    <button class="py-3 px-4 text-sm md:text-base text-gray-600 hover:text-gray-800 tab-btn" data-tab="inventory">පොත් තොගය</button>
+                    <button class="py-3 px-4 text-sm md:text-base text-gray-600 hover:text-gray-800 tab-btn" data-tab="members">සාමාජිකයන්</button>
+                    <button class="py-3 px-4 text-sm md:text-base text-gray-600 hover:text-gray-800 tab-btn" data-tab="transactions">ගනුදෙනු හා වාර්තා</button>
+                </div>
+            </div>
+        </nav>
+    </header>
+
+    <!-- Main Content Area -->
+    <main class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8">
+
+        <!-- Tab Content Containers -->
+        <div id="dashboard" class="tab-content">
+            <div class="mb-6">
+                <h2 class="text-2xl font-semibold text-gray-700 mb-2">පද්ධති සාරාංශය (Dashboard)</h2>
+                <p class="text-gray-600">මෙම අංශය පුස්තකාලයේ වත්මන් තත්ත්වය පිළිබඳ වේගවත් දළ විශ්ලේෂණයක් සපයයි. පොත් ගණන, නිකුත් කර ඇති පොත් ගණන සහ ක්‍රියාකාරී සාමාජිකයන් පිළිබඳ ප්‍රධාන දත්ත මෙහිදී ඔබට දැකගත හැකිය. මේ සියල්ලම තත්‍ය කාලීන (real-time) තොරතුරු වේ.</p>
+            </div>
+
+            <!-- Key Metric Cards -->
+            <div class="grid grid-cols-2 md:grid-cols-4 gap-4 mb-8">
+                <div class="bg-white p-4 rounded-lg card-shadow border-l-4 border-blue-500">
+                    <p class="text-sm font-medium text-gray-500">මුළු පොත් ගණන</p>
+                    <p id="stat-total-books" class="text-2xl md:text-3xl font-bold text-gray-900 mt-1">0</p>
+                </div>
+                <div class="bg-white p-4 rounded-lg card-shadow border-l-4 border-red-500">
+                    <p class="text-sm font-medium text-gray-500">නිකුත් කර ඇති</p>
+                    <p id="stat-issued-books" class="text-2xl md:text-3xl font-bold text-gray-900 mt-1">0</p>
+                </div>
+                <div class="bg-white p-4 rounded-lg card-shadow border-l-4 border-green-500">
+                    <p class="text-sm font-medium text-gray-500">ලබා ගත හැකි</p>
+                    <p id="stat-available-books" class="text-2xl md:text-3xl font-bold text-gray-900 mt-1">0</p>
+                </div>
+                <div class="bg-white p-4 rounded-lg card-shadow border-l-4 border-yellow-500">
+                    <p class="text-sm font-medium text-gray-500">මුළු සාමාජිකයන්</p>
+                    <p id="stat-total-members" class="text-2xl md:text-3xl font-bold text-gray-900 mt-1">0</p>
+                </div>
+            </div>
+
+            <!-- Chart Visualization: Book Status Distribution -->
+            <div class="bg-white p-6 rounded-lg card-shadow">
+                <h3 class="text-xl font-semibold mb-4 text-gray-700">පොත් තත්ත්වය බෙදී යාම</h3>
+                <div class="chart-container">
+                    <canvas id="bookStatusChart"></canvas>
+                </div>
+            </div>
+        </div>
+
+        <div id="inventory" class="tab-content hidden">
+            <div class="mb-6">
+                <h2 class="text-2xl font-semibold text-gray-700 mb-2">පොත් තොග කළමනාකරණය</h2>
+                <p class="text-gray-600">නව පොත් එකතු කිරීම, පවතින පොත් සංස්කරණය කිරීම සහ **රාක්ක අංක** අනුව ඒවායේ පිහිටීම සටහන් කිරීම මෙහිදී සිදු කෙරේ. **✨ පොත් සාරාංශ කිරීමේ** විශේෂාංගය මඟින් ඔබට ඉක්මනින් දත්ත ඇතුලත් කළ හැකිය.</p>
+            </div>
+
+            <!-- Add New Book Form -->
+            <div class="bg-white p-6 rounded-lg card-shadow mb-8">
+                <h3 class="text-xl font-semibold mb-4 text-gray-700">නව පොතක් එකතු කරන්න</h3>
+                <form id="addBookForm" class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+                    <input type="text" id="bookTitle" placeholder="පොතේ නම" class="p-2 border rounded-lg focus:ring-teal-500 focus:border-teal-500" required>
+                    <input type="text" id="bookAuthor" placeholder="කර්තෘ" class="p-2 border rounded-lg focus:ring-teal-500 focus:border-teal-500" required>
+                    <input type="text" id="bookISBN" placeholder="ISBN (අනිවාර්ය නොවේ)" class="p-2 border rounded-lg focus:ring-teal-500 focus:border-teal-500">
+                    <input type="number" id="bookTotalCopies" placeholder="මුළු පිටපත් ගණන" class="p-2 border rounded-lg focus:ring-teal-500 focus:border-teal-500" min="1" required>
+                    <input type="text" id="bookShelf" placeholder="රාක්ක අංකය (උදා: A1-05)" class="p-2 border rounded-lg focus:ring-teal-500 focus:border-teal-500" required>
+                    
+                    <!-- Gemini Feature 1: Book Summary and Keywords -->
+                    <div class="md:col-span-2 lg:col-span-3 flex space-x-2">
+                        <button type="button" id="generateSummaryBtn" class="flex-1 p-2 bg-yellow-600 text-white rounded-lg hover:bg-yellow-700 transition duration-200 font-semibold flex items-center justify-center">
+                            ✨ පොත සාරාංශ කරන්න
+                        </button>
+                        <button type="submit" class="flex-1 bg-[#2C7A7B] text-white p-2 rounded-lg hover:bg-[#256C6D] transition duration-200 font-semibold">පොත එකතු කරන්න</button>
+                    </div>
+                    <!-- Outputs for generated content -->
+                    <textarea id="bookSummaryOutput" placeholder="LLM-ජනනය කළ සාරාංශය මෙහි දිස්වනු ඇත." rows="3" class="col-span-1 md:col-span-2 lg:col-span-3 p-2 border rounded-lg focus:ring-yellow-500 focus:border-yellow-500 bg-gray-50"></textarea>
+                    <input type="text" id="bookKeywordsOutput" placeholder="LLM-ජනනය කළ මූල පද (Keywords) මෙහි දිස්වනු ඇත." class="col-span-1 md:col-span-2 lg:col-span-3 p-2 border rounded-lg focus:ring-yellow-500 focus:border-yellow-500 bg-gray-50">
+
+                </form>
+            </div>
+
+            <!-- Book List and Search -->
+            <div class="bg-white p-6 rounded-lg card-shadow">
+                <h3 class="text-xl font-semibold mb-4 text-gray-700">පොත් ලැයිස්තුව</h3>
+                <input type="text" id="bookSearchInput" placeholder="නම, කර්තෘ, රාක්ක අංකය හෝ ISBN අනුව සොයන්න..." class="w-full p-2 border rounded-lg mb-4 focus:ring-teal-500 focus:border-teal-500">
+                <div class="overflow-x-auto">
+                    <table class="min-w-full divide-y divide-gray-200">
+                        <thead class="bg-gray-50">
+                            <tr>
+                                <th class="px-3 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">නම / කර්තෘ</th>
+                                <th class="px-3 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">රාක්ක අංකය</th>
+                                <th class="px-3 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">මුළු / ලබා ගත හැකි</th>
+                                <th class="px-3 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">ISBN</th>
+                            </tr>
+                        </thead>
+                        <tbody id="bookListBody" class="bg-white divide-y divide-gray-200">
+                            <tr><td colspan="4" class="text-center py-4 text-gray-500">දත්ත පූරණය වෙමින් පවතී...</td></tr>
+                        </tbody>
+                    </table>
+                </div>
+            </div>
+        </div>
+
+        <div id="members" class="tab-content hidden">
+            <div class="mb-6">
+                <h2 class="text-2xl font-semibold text-gray-700 mb-2">සාමාජික කළමනාකරණය</h2>
+                <p class="text-gray-600">නව සාමාජිකයන් ලියාපදිංචි කිරීම සහ ඔවුන්ගේ තොරතුරු කළමනාකරණය කිරීම මෙම අංශයෙන් සිදු කෙරේ. මෙහිදී ඔබට සාමාජිකයන් ණයට ගෙන ඇති පොත් ගණන ක්ෂණිකව බැලිය හැකිය.</p>
+            </div>
+
+            <!-- Add New Member Form -->
+            <div class="bg-white p-6 rounded-lg card-shadow mb-8">
+                <h3 class="text-xl font-semibold mb-4 text-gray-700">නව සාමාජිකයෙකු ලියාපදිංචි කරන්න</h3>
+                <form id="addMemberForm" class="grid grid-cols-1 md:grid-cols-3 gap-4">
+                    <input type="text" id="memberName" placeholder="සාමාජික නම" class="p-2 border rounded-lg focus:ring-teal-500 focus:border-teal-500" required>
+                    <input type="text" id="memberID" placeholder="සාමාජික අංකය (Unique ID)" class="p-2 border rounded-lg focus:ring-teal-500 focus:border-teal-500" required>
+                    <input type="tel" id="memberPhone" placeholder="දුරකථන අංකය" class="p-2 border rounded-lg focus:ring-teal-500 focus:border-teal-500">
+                    <button type="submi
